@@ -95,6 +95,15 @@ class AzbkController {
         this.regCopy177130 = 0;                         // 177350: копия 177130
         this.regCopy177716 = 0;                         // 177352: копия 177716
 
+        // Трансляция СМК-512 (177130) и карты БК-11М (177716) в окна 8..15
+        this.smkTrigger = false;                        // строб СМК (слово с разрядами 1, 2) принят
+        this.preB = new Uint16Array(8);                 // [4..7] — страницы окон 8..11 по карте 177716
+        this.preBCtrl = 0;
+        this.preBShdw = 0;
+        this.preS = new Uint16Array(8);                 // страницы окон 8..15 по режиму СМК
+        this.preSCtrl = 0;
+        this.preSRo = 0;
+
         // Регистры контроллера
         this.azcs = this.CS_DONE;                       // 177220 (CSR)
         this.azdr = 0;                                  // 177222 (DR)
@@ -196,6 +205,8 @@ class AzbkController {
         this.regWinRo = 0;
         this.regWinShadow = 0;
         this.regMmuCtrl = this.AZ_VERSION | this.AZ_MMU_WND1_REVTYPE | 0o700;
+        this.smkTrigger = false;
+        this.preBCtrl = this.preBShdw = this.preSCtrl = this.preSRo = 0;
 
         // Сброс видеосистемы и загрузка стартового логотипа
         if (this.video) {
@@ -440,22 +451,13 @@ class AzbkController {
             // Окно 1 БК-11М: 100000..137777 (окна 8, 9, 10, 11 по 4 КБ)
             if (w & 2) {
                 // БОС ПЗУ 11М
-                this.windows[8]  = 0o124;
-                this.windows[9]  = 0o125;
-                this.windows[10] = 0o122;
-                this.windows[11] = 0o123;
+                this.preB[4] = 0o124; this.preB[5] = 0o125; this.preB[6] = 0o122; this.preB[7] = 0o123;
             } else if (w & 1) {
                 // Бейсик ПЗУ 11М
-                this.windows[8]  = 0o126;
-                this.windows[9]  = 0o127;
-                this.windows[10] = 0o130;
-                this.windows[11] = 0o131;
+                this.preB[4] = 0o126; this.preB[5] = 0o127; this.preB[6] = 0o130; this.preB[7] = 0o131;
             } else {
                 let win1Map = ((w >> 8) & 7) << 2;
-                this.windows[8]  = win1Map++;
-                this.windows[9]  = win1Map++;
-                this.windows[10] = win1Map++;
-                this.windows[11] = win1Map++;
+                for (let i = 4; i < 8; i++) this.preB[i] = win1Map++;
             }
 
             // Окно 0 (40000..77777: окна 4, 5, 6, 7): активный маппер или теневое ОЗУ
@@ -466,13 +468,17 @@ class AzbkController {
             // Подключение ПЗУ или ОЗУ в окно 1 (100000..137777: окна 8, 9, 10, 11)
             const win1Roms01 = !!(w & 3);
             const win1Roms34 = !!(w & 0o30);
-            this.regWinCtrl &= ~0x0F00;
-            this.regWinShadow &= ~0x0F00;
+            this.preBCtrl = 0;
+            this.preBShdw = 0;
             if ((win1Roms01 && (this.regMmuCtrl & this.AZ_MMU_BK11ROM_EMU)) ||
                 (!win1Roms34 && off037)) {
-                this.regWinCtrl |= 0x0F00; // Активируем окна 8, 9, 10, 11
+                this.preBCtrl = 0x0F00; // Активируем окна 8, 9, 10, 11
             } else if (!(win1Roms01 || win1Roms34) && !off037) {
-                this.regWinShadow |= 0x0F00; // Включаем shadow для окон 8, 9, 10, 11
+                this.preBShdw = 0x0F00; // Включаем shadow для окон 8, 9, 10, 11
+            }
+            // Пока окно 1 отдано СМК (режимы ALL, STD10, HLT10, ОЗУ10, SYS), карта 11М ждёт
+            if (!(this.regMmuCtrl & this.AZ_MMU_SMK_WND1_ENA)) {
+                this._applyWnd1Bk11();
             }
 
             // Передача номера палитры БК-11М в видеосистему AZBK
@@ -487,8 +493,75 @@ class AzbkController {
      * @param {number} w - Записанное значение
      */
     az130In(w) {
+        // Как AZ_130_In в GID: сначала строб (слово с разрядами 1 и 2), затем слово режима
+        if (!this.smkTrigger && (w & 6) === 6) { this.smkTrigger = true; return; }
+        if (!this.smkTrigger || (w & 6) === 6) return;
+        this.smkTrigger = false;
         this.regCopy177130 = w & 0xFFFF;
-        // Трансляция логики СМК в маппер AZ при необходимости
+        this._mapSmk();
+    }
+
+    /**
+     * Окна 8..11 по карте БК-11М (177716)
+     */
+    _applyWnd1Bk11() {
+        for (let i = 8; i < 12; i++) this.windows[i] = this.preB[i - 4];
+        this.regWinCtrl = (this.regWinCtrl & ~0x0F00) | this.preBCtrl;
+        this.regWinRo &= ~0x0F00;
+        this.regWinShadow = (this.regWinShadow & ~0x0F00) | this.preBShdw;
+    }
+
+    /**
+     * Режим СМК-512 (слово 177130) в окна 8..15 (AltPro_MemoryManager в GID).
+     * ОЗУ СМК — страницы 0200+ (512 КБ AZ), ПЗУ платы: 0110 = слот 8 (AZ337), 0100 = слот 0.
+     */
+    _mapSmk() {
+        const OFF = -1, ROM = 0o100000;
+        // Окна 8..15 для режимов по разрядам 6:4; ROM | страница — ПЗУ, иначе страница ОЗУ СМК.
+        // В Std10/Std11 в 160000 — AZ337, как в SYS (у GID — «страница 0»: leCSIcon уходит в
+        // Std11 и зовёт драйвер диска по 160004); Std10 120000/130000 — страницы 4, 5 (Табл. 1 СМК).
+        const MODES = [
+            [false, [OFF, OFF, OFF, OFF, 4, 5, 6, 7]],                        // HLT11
+            [true,  [4, 5, 6, 7, 0, 1, 2, 3]],                                // ALL
+            [false, [OFF, OFF, OFF, OFF, 4, 5, 6, 7]],                        // ОЗУ11
+            [true,  [OFF, OFF, 2, 3, 4, 5, ROM | 0o110, 7]],                  // STD10
+            [true,  [0, 1, 2, 3, 4, 5, 6, 7]],                                // HLT10
+            [true,  [0, 1, 2, 3, 4, 5, 6, 7]],                                // ОЗУ10
+            [false, [OFF, OFF, OFF, OFF, OFF, OFF, ROM | 0o110, 7]],          // STD11
+            [true,  [OFF, OFF, 6, 7, 0, 1, ROM | 0o110, ROM | 0o100]],        // SYS
+        ];
+        const w = this.regCopy177130;
+        const mode = (w & 0o160) >> 4;
+        const [wnd1, banks] = MODES[mode];
+        let base = 0o200;
+        if (w & 0o2000) base += 0o10;
+        if (w & 4) base += 0o20;
+        if (w & 0o10) base += 0o40;
+        if (w & 1) base += 0o100;
+        this.preSCtrl = 0;
+        this.preSRo = 0;
+        for (let n = 0; n < 8; n++) {
+            const b = banks[n];
+            if (b === OFF) continue;
+            this.preSCtrl |= 1 << (8 + n);
+            this.preS[n] = (b & ROM) ? (b & 0o17777) : (b + base);
+        }
+        if (mode === 4) this.preSRo |= 1 << 8;          // HLT10: окно 8 только на чтение
+
+        for (let i = 12; i < 16; i++) this.windows[i] = this.preS[i - 8];
+        this.regWinCtrl = (this.regWinCtrl & ~0xF000) | (this.preSCtrl & 0xF000);
+        this.regWinRo = (this.regWinRo & ~0xF000) | (this.preSRo & 0xF000);
+        this.regWinShadow &= ~0xF000;
+        if (wnd1) {
+            for (let i = 8; i < 12; i++) this.windows[i] = this.preS[i - 8];
+            this.regWinCtrl = (this.regWinCtrl & ~0x0F00) | (this.preSCtrl & 0x0F00);
+            this.regWinRo = (this.regWinRo & ~0x0F00) | (this.preSRo & 0x0F00);
+            this.regWinShadow &= ~0x0F00;
+            this.regMmuCtrl |= this.AZ_MMU_SMK_WND1_ENA;
+        } else {
+            this._applyWnd1Bk11();
+            this.regMmuCtrl &= ~this.AZ_MMU_SMK_WND1_ENA;
+        }
     }
 
     // =========================================================================
