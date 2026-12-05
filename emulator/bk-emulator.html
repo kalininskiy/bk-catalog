@@ -29,7 +29,7 @@ Poor sounds: Speaker, Covox and AY8910 (mixed or 3 channels).
         }
     </script>
     <!-- Modern Dark Theme Styles -->
-    <link rel="stylesheet" href="content/styles-modern.css?v=20261006_2">
+    <link rel="stylesheet" href="content/styles-modern.css?v=20261205_4">
 </head>
 
 <body onload="loaded()">
@@ -52,6 +52,9 @@ Poor sounds: Speaker, Covox and AY8910 (mixed or 3 channels).
                 </button>
                 <button type="button" id="btn-top-gamepad" class="top-ctrl-btn mode-port-kb" title="Джойстик: Порт 177714 + Клавиатура (рекомендуется)" onclick="cycleGamepadMode()">
                     <span class="btn-icon">🎮</span>
+                </button>
+                <button type="button" id="btn-top-crt" class="top-ctrl-btn mode-crt" title="CRT-настройки (эффекты)" onclick="toggleCRTModal()">
+                    <span class="btn-icon">📺</span>
                 </button>
             </div>
 
@@ -458,16 +461,15 @@ Poor sounds: Speaker, Covox and AY8910 (mixed or 3 channels).
     <script src="src/ui/Debugger.js"></script>
     <script src="src/ui/EmulatorDebug.js"></script>
     <script src="src/ui/EmulatorBridgeWs.js?v=20261001_1"></script>
-    <script src="src/video/DisplayMode.js"></script>
-    <script src="src/video/DisplayRenderer.js"></script>
+    <script src="src/video/CRTShaders.js?v=20261205_9"></script>
+    <script src="src/video/DisplayMode.js?v=20261205_3"></script>
+    <script src="src/video/DisplayRenderer.js?v=20261205_3"></script>
     <script src="src/video/BKVideoRecorder.js"></script>
     <script src="src/system/BKSystem.js?v=20261001_3"></script>
     <script src="src/ui/Cheats.js"></script>
 
-    <!-- <script type="module" src="src/utils/crt-webgl.js"></script> -->
-
     <!-- Main application (must be loaded last) -->
-    <script src="src/app.js?v=20261008_2"></script>
+    <script src="src/app.js?v=20261205_6"></script>
 
     <script>
         (function () {
@@ -528,6 +530,12 @@ Poor sounds: Speaker, Covox and AY8910 (mixed or 3 channels).
                     scaleFit: 'Fill screen (4:3)',
                     gpuSharpBilinear: 'GPU Sharp-Bilinear Scaling',
                     gpuSharpBilinearTitle: 'Use GPU Sharp-Bilinear shader for fractional scaling',
+                    crtEffectLabel: 'CRT effects:',
+                    crtEffectOff: 'Off',
+                    crtBtnTitle: 'CRT settings (effects)',
+                    crtModalTitle: '📺 CRT effects',
+                    crtEffectTitle: 'CRT display effect (WebGL2)',
+                    crtSharpIgnored: 'GPU Sharp-Bilinear is ignored while a CRT effect is active',
                     recordStart: 'Record video (1024×768 WebM)',
                     recordStop: 'Stop recording',
                     recordPlay: 'Preview recording',
@@ -562,6 +570,12 @@ Poor sounds: Speaker, Covox and AY8910 (mixed or 3 channels).
                     scaleFit: 'Заполнить экран (4:3)',
                     gpuSharpBilinear: 'GPU Sharp-Bilinear Scaling',
                     gpuSharpBilinearTitle: 'Использовать GPU Sharp-Bilinear шейдер при дробном масштабировании',
+                    crtEffectLabel: 'CRT-эффекты:',
+                    crtEffectOff: 'Выключен',
+                    crtBtnTitle: 'CRT-настройки (эффекты)',
+                    crtModalTitle: '📺 CRT-эффекты',
+                    crtEffectTitle: 'CRT-эффект отображения (WebGL2)',
+                    crtSharpIgnored: 'При включённом CRT-эффекте GPU Sharp-Bilinear игнорируется',
                     recordStart: 'Запись видео (1024×768 WebM)',
                     recordStop: 'Остановить запись',
                     recordPlay: 'Просмотр записи',
@@ -674,6 +688,28 @@ Poor sounds: Speaker, Covox and AY8910 (mixed or 3 channels).
                 if (gpuSharpLabel) gpuSharpLabel.title = localeTexts.gpuSharpBilinearTitle;
                 const gpuSharpText = document.getElementById('gpu_sharp_bilinear_text');
                 if (gpuSharpText) gpuSharpText.textContent = localeTexts.gpuSharpBilinear;
+
+                const crtEffectLabel = document.getElementById('display_crt_effect_label');
+                if (crtEffectLabel) {
+                    crtEffectLabel.textContent = localeTexts.crtEffectLabel;
+                    crtEffectLabel.title = localeTexts.crtEffectTitle;
+                }
+                const crtSelect = document.getElementById('display_crt_effect');
+                if (crtSelect) {
+                    crtSelect.title = localeTexts.crtEffectTitle;
+                    if (crtSelect.options.length) crtSelect.options[0].text = localeTexts.crtEffectOff;
+                }
+                const crtNote = document.getElementById('crt_sharp_ignored');
+                if (crtNote) crtNote.textContent = localeTexts.crtSharpIgnored;
+
+                const crtBtn = document.getElementById('btn-top-crt');
+                if (crtBtn) crtBtn.title = localeTexts.crtBtnTitle;
+                const crtModalTitle = document.getElementById('crt-modal-title');
+                if (crtModalTitle) crtModalTitle.textContent = localeTexts.crtModalTitle;
+
+                if (typeof rebuildCRTControls === 'function') {
+                    rebuildCRTControls();
+                }
 
                 if (typeof updateGamepadStatusUI === 'function') {
                     updateGamepadStatusUI();
@@ -889,6 +925,22 @@ Poor sounds: Speaker, Covox and AY8910 (mixed or 3 channels).
             }
         });
     </script>
+
+    <!-- CRT settings modal -->
+    <div id="crt-modal-overlay" class="crt-modal-overlay" style="display: none;">
+        <div class="crt-modal" role="dialog" aria-modal="true" aria-labelledby="crt-modal-title">
+            <div class="crt-modal-header">
+                <span id="crt-modal-title" class="crt-modal-title">📺 CRT-эффекты</span>
+                <button type="button" class="crt-modal-close" title="Закрыть" onclick="closeCRTModal()">✕</button>
+            </div>
+            <div class="crt-modal-body">
+                <div class="display-label" id="display_crt_effect_label" title="CRT-эффекты отображения (можно включать несколько)">CRT-эффекты:</div>
+                <div id="crt_effects_container" class="crt-effects-container"></div>
+                <div id="crt_sharp_ignored" class="crt-note" style="display: none;"></div>
+                <div id="crt_params_container" class="crt-params-container" style="display: none;"></div>
+            </div>
+        </div>
+    </div>
 </body>
 
 </html>

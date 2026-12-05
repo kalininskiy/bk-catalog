@@ -1508,6 +1508,233 @@ function updateGpuScalingFromUI() {
 window.updateGpuScalingFromUI = updateGpuScalingFromUI;
 
 /**
+ * Перестроить CRT-контролы: список эффектов (мультивыбор чекбоксов)
+ * и группы параметров каждого включённого эффекта.
+ * Вызывается также из translateEmulator при смене языка.
+ */
+function rebuildCRTControls() {
+    var container = document.getElementById('crt_effects_container');
+    var paramsContainer = document.getElementById('crt_params_container');
+    if (!container || !paramsContainer || !window.CRTShaders) return;
+
+    var mgr = window.displayModeManager;
+    var enabled = (mgr && Array.isArray(mgr.crtEffects)) ? mgr.crtEffects : [];
+    var isEn = (typeof localStorage !== 'undefined' && localStorage.getItem('siteLocale') === 'en');
+
+    // Чекбоксы эффектов в порядке применения цепочки (CRTShaders.ORDER)
+    var order = Array.isArray(window.CRTShaders.ORDER) ? window.CRTShaders.ORDER : Object.keys(window.CRTShaders.EFFECTS);
+    container.innerHTML = '';
+    for (var i = 0; i < order.length; i++) {
+        var id = order[i];
+        var effect = window.CRTShaders.EFFECTS[id];
+        if (!effect) continue;
+
+        var itemLabel = document.createElement('label');
+        itemLabel.className = 'crt-effect-item';
+
+        var checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = enabled.indexOf(id) !== -1;
+        checkbox.addEventListener('change', (function (effectId) {
+            return function () {
+                updateCRTEffectToggle(effectId, this.checked);
+            };
+        })(id));
+
+        var nameSpan = document.createElement('span');
+        nameSpan.textContent = isEn ? effect.nameEn : effect.nameRu;
+
+        itemLabel.appendChild(checkbox);
+        itemLabel.appendChild(nameSpan);
+        container.appendChild(itemLabel);
+    }
+
+    var note = document.getElementById('crt_sharp_ignored');
+    if (note) note.style.display = enabled.length > 0 ? 'block' : 'none';
+
+    // Кнопка 📺 подсвечивается при активных эффектах
+    var crtBtn = document.getElementById('btn-top-crt');
+    if (crtBtn) crtBtn.classList.toggle('crt-active', enabled.length > 0);
+
+    // Группы параметров включённых эффектов (в порядке цепочки)
+    paramsContainer.innerHTML = '';
+    var anyParams = false;
+    for (var j = 0; j < order.length; j++) {
+        var effectId = order[j];
+        if (enabled.indexOf(effectId) === -1) continue;
+        var paramsMeta = (window.CRTShaders.PARAMS && window.CRTShaders.PARAMS[effectId]) || [];
+        var floatParams = paramsMeta.filter(function (p) { return p.type !== 'bool'; });
+        if (floatParams.length === 0) continue;
+        anyParams = true;
+
+        var group = document.createElement('div');
+        group.className = 'crt-param-group';
+
+        var groupTitle = document.createElement('div');
+        groupTitle.className = 'crt-param-group-title';
+        var effectMeta = window.CRTShaders.EFFECTS[effectId];
+        groupTitle.textContent = isEn ? effectMeta.nameEn : effectMeta.nameRu;
+        group.appendChild(groupTitle);
+
+        var saved = (mgr && mgr.crtParams && mgr.crtParams[effectId]) || {};
+        for (var k = 0; k < floatParams.length; k++) {
+            var p = floatParams[k];
+
+            var row = document.createElement('div');
+            row.className = 'crt-param-row';
+
+            var label = document.createElement('label');
+            label.className = 'crt-param-label';
+            label.setAttribute('for', 'crt_param_' + effectId + '_' + p.name);
+
+            var labelName = document.createElement('span');
+            labelName.textContent = isEn ? p.labelEn : p.labelRu;
+            label.appendChild(labelName);
+
+            var savedValue = saved[p.name];
+            var value = (savedValue === undefined || savedValue === null) ? p.def : savedValue;
+            var input;
+
+            if (p.type === 'enum') {
+                // Перечислимый параметр (например, тип маски) — выпадающий список с названиями
+                input = document.createElement('select');
+                input.className = 'crt-select';
+                input.id = 'crt_param_' + effectId + '_' + p.name;
+                var opts = p.options || [];
+                for (var o = 0; o < opts.length; o++) {
+                    var option = document.createElement('option');
+                    option.value = String(opts[o].v);
+                    option.textContent = isEn ? opts[o].en : opts[o].ru;
+                    input.appendChild(option);
+                }
+                input.value = String(value);
+                var enumHandler = (function (pid, pname) {
+                    return function () {
+                        var m = window.displayModeManager;
+                        if (m) m.setCRTParam(pid, pname, Number(this.value));
+                    };
+                })(effectId, p.name);
+                input.addEventListener('change', enumHandler);
+            } else {
+                var valueSpan = document.createElement('span');
+                valueSpan.className = 'crt-param-value';
+                valueSpan.id = 'crt_param_value_' + effectId + '_' + p.name;
+                valueSpan.textContent = String(value);
+                label.appendChild(valueSpan);
+
+                input = document.createElement('input');
+                input.type = 'range';
+                input.id = 'crt_param_' + effectId + '_' + p.name;
+                input.className = 'crt-slider';
+                input.min = String(p.min);
+                input.max = String(p.max);
+                input.step = String(p.step);
+                input.value = String(value);
+                var handler = (function (pid, pname, span) {
+                    return function () {
+                        var v = Number(this.value);
+                        if (span) span.textContent = String(v);
+                        var m = window.displayModeManager;
+                        if (m) m.setCRTParam(pid, pname, v);
+                    };
+                })(effectId, p.name, valueSpan);
+                input.addEventListener('input', handler);
+                input.addEventListener('change', handler);
+            }
+
+            row.appendChild(label);
+            row.appendChild(input);
+            group.appendChild(row);
+        }
+
+        paramsContainer.appendChild(group);
+    }
+
+    paramsContainer.style.display = anyParams ? 'block' : 'none';
+}
+
+/**
+ * Переключить CRT-эффект в списке (мультивыбор; размер канваса не пересчитываем)
+ */
+function updateCRTEffectToggle(effectId, checked) {
+    var mgr = window.displayModeManager;
+    if (!mgr) return;
+    var list = Array.isArray(mgr.crtEffects) ? mgr.crtEffects.slice() : [];
+    var idx = list.indexOf(effectId);
+    if (checked && idx === -1) list.push(effectId);
+    if (!checked && idx !== -1) list.splice(idx, 1);
+    mgr.setCRTEffects(list);
+    rebuildCRTControls();
+    if (base && typeof base.updCanvas === 'function') {
+        base.updCanvas();
+    }
+}
+window.updateCRTEffectToggle = updateCRTEffectToggle;
+
+/**
+ * Открыть/закрыть модальное окно CRT-настроек (кнопка 📺)
+ */
+function toggleCRTModal() {
+    var overlay = document.getElementById('crt-modal-overlay');
+    if (!overlay) return;
+    if (!overlay.__crtClickAttached) {
+        overlay.__crtClickAttached = true;
+        overlay.addEventListener('click', function (e) {
+            if (e.target === overlay) closeCRTModal();
+        });
+    }
+    var isOpen = overlay.style.display !== 'none';
+    overlay.style.display = isOpen ? 'none' : 'flex';
+    if (!isOpen) {
+        // пересобрать контролы при открытии (актуальные значения/язык)
+        rebuildCRTControls();
+    }
+}
+window.toggleCRTModal = toggleCRTModal;
+
+/**
+ * Закрыть модальное окно CRT-настроек
+ */
+function closeCRTModal() {
+    var overlay = document.getElementById('crt-modal-overlay');
+    if (overlay) overlay.style.display = 'none';
+}
+window.closeCRTModal = closeCRTModal;
+
+// Закрытие модального окна по Esc (подложка - в toggleCRTModal)
+document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+        var ov = document.getElementById('crt-modal-overlay');
+        if (ov && ov.style.display !== 'none') closeCRTModal();
+    }
+});
+
+/**
+ * Инициализация CRT-контролов
+ */
+function initCRTControls() {
+    if (!window.displayModeManager || !window.CRTShaders) return;
+    rebuildCRTControls();
+    if (!window.displayModeManager.webglSupported) {
+        var container = document.getElementById('crt_effects_container');
+        if (container) {
+            var boxes = container.querySelectorAll('input[type="checkbox"]');
+            for (var i = 0; i < boxes.length; i++) boxes[i].disabled = true;
+            container.title = 'CRT-эффекты недоступны (WebGL2 не поддерживается)';
+        }
+    }
+}
+// Повторная попытка инициализации CRT-контролов после load: если loaded()
+// отработал раньше или initCRTControls не вызвался — опции появятся позже.
+window.addEventListener('load', function () {
+    try {
+        initCRTControls();
+    } catch (e) {
+        console.warn('[app] initCRTControls retry failed:', e);
+    }
+});
+
+/**
  * Инициализация элементов управления масштабированием
  */
 function initDisplayControls() {
@@ -1529,6 +1756,8 @@ function initDisplayControls() {
             }
         }
     }
+
+    initCRTControls();
 
     if (typeof updateTopControlsUI === 'function') {
         updateTopControlsUI();

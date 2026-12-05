@@ -1856,3 +1856,202 @@ html.is-embedded .screenshot-btn.record-btn.is-recording .rec-label {
     display: none;
 }
 
+
+/* ============================================== */
+/* CRT effects controls */
+/* ============================================== */
+.crt-params-container {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+}
+
+.crt-param-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.crt-param-label {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+.crt-param-value {
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+.crt-slider {
+    width: 100%;
+    height: 4px;
+    -webkit-appearance: none;
+    appearance: none;
+    background: var(--border-color);
+    border-radius: 2px;
+    outline: none;
+    cursor: pointer;
+}
+
+.crt-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #34d399;
+    border: none;
+    cursor: pointer;
+}
+
+.crt-slider::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #34d399;
+    border: none;
+    cursor: pointer;
+}
+
+.crt-note {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+    font-style: italic;
+}
+
+/* CRT-эффекты: мультивыбор и группы параметров */
+.crt-effects-container {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.crt-effect-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.82rem;
+    color: var(--text-primary);
+    cursor: pointer;
+    user-select: none;
+    text-align: left;
+}
+
+.crt-effect-item input[type="checkbox"] {
+    accent-color: #34d399;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.crt-param-group {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-color);
+}
+
+.crt-param-group:first-child {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+}
+
+.crt-param-group-title {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 4px;
+}
+
+/* Модальное окно CRT-настроек */
+.crt-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+}
+
+.crt-modal {
+    width: min(420px, 92vw);
+    max-height: 80vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+}
+
+.crt-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.crt-modal-title {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.crt-modal-close {
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 4px;
+}
+
+.crt-modal-close:hover {
+    color: var(--text-primary);
+    background: var(--bg-primary);
+}
+
+.crt-modal-body {
+    padding: 12px 14px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* Кнопка 📺 активна при включённых эффектах */
+.top-ctrl-btn.crt-active {
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.65), 0 2px 6px rgba(0, 0, 0, 0.4);
+    border-color: #34d399;
+}
+
+/* Кнопка CRT-настроек 📺: фон в едином стиле с соседними модификаторами */
+.top-ctrl-btn.mode-crt {
+    border-color: #34d399;
+    background: linear-gradient(135deg, rgba(52, 211, 153, 0.28), rgba(16, 185, 129, 0.2));
+    color: #d1fae5;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.35);
+}
+
+/* Выпадающий список перечислимого параметра (тип маски и т.п.) */
+.crt-select {
+    width: 100%;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    padding: 4px 6px;
+    font-size: 0.8rem;
+    cursor: pointer;
+}

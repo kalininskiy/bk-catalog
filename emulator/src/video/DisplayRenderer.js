@@ -125,6 +125,13 @@
             this.texWidth = NATIVE_WIDTH;
             this.texHeight = NATIVE_HEIGHT;
 
+            // CRT-эффекты (только WebGL2): кэш программ, FBO цепочки и счётчик кадров
+            this.crtPrograms = {};
+            this.crtFbos = [];
+            this.crtFboSize = null;
+            this.isWebGL2 = false;
+            this.frameCount = 0;
+
             // Флаг готовности
             this.isReady = false;
 
@@ -154,9 +161,11 @@
                 powerPreference: 'high-performance'
             };
 
-            this.gl = this.canvas.getContext('webgl2', glOptions) ||
+            const gl2 = this.canvas.getContext('webgl2', glOptions);
+            this.gl = gl2 ||
                       this.canvas.getContext('webgl', glOptions) ||
                       this.canvas.getContext('experimental-webgl', glOptions);
+            this.isWebGL2 = Boolean(gl2);
 
             if (this.gl) {
                 try {
@@ -281,6 +290,7 @@
          */
         present(sourceFrame) {
             if (!this.isReady || !sourceFrame) return;
+            this.frameCount++;
 
             if (this.isWebGL && this.gl) {
                 this._renderWebGL(sourceFrame);
@@ -307,32 +317,16 @@
             const srcW = sourceFrame.width || NATIVE_WIDTH;
             const srcH = sourceFrame.height || NATIVE_HEIGHT;
 
-            // Обновляем текстуру кадра
-            gl.bindTexture(gl.TEXTURE_2D, this.texture);
+            this._uploadSourceFrame(sourceFrame, srcW, srcH);
 
-            // Если размер источника изменился (например, переключение на AZBK 1024×768), перевыделяем текстуру
-            if (this.texWidth !== srcW || this.texHeight !== srcH) {
-                gl.texImage2D(
-                    gl.TEXTURE_2D, 0, gl.RGBA,
-                    srcW, srcH, 0,
-                    gl.RGBA, gl.UNSIGNED_BYTE, null
-                );
-                this.texWidth = srcW;
-                this.texHeight = srcH;
-            }
-
-            if (sourceFrame instanceof ImageData) {
-                gl.texSubImage2D(
-                    gl.TEXTURE_2D, 0, 0, 0,
-                    srcW, srcH,
-                    gl.RGBA, gl.UNSIGNED_BYTE, sourceFrame.data
-                );
-            } else {
-                // Если передан offscreen canvas или image
-                gl.texSubImage2D(
-                    gl.TEXTURE_2D, 0, 0, 0,
-                    gl.RGBA, gl.UNSIGNED_BYTE, sourceFrame
-                );
+            // Цепочка CRT-эффектов (только WebGL2): эффекты применяются
+            // последовательно в порядке CRTShaders.ORDER; при выключенных
+            // эффектах или ошибке компиляции — откат на обычную масштабацию.
+            if (this.isWebGL2 && global.CRTShaders) {
+                const crtList = this._activeCRTEffects();
+                if (crtList.length > 0 && this._renderCRTChain(crtList, srcW, srcH)) {
+                    return;
+                }
             }
 
             let program;
@@ -370,6 +364,215 @@
 
             // Отрисовка полноэкранного квада
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+
+        /**
+         * Загрузка кадра источника в текстуру (общий шаг для всех режимов)
+         * @private
+         */
+        _uploadSourceFrame(sourceFrame, srcW, srcH) {
+            const gl = this.gl;
+
+            // Обновляем текстуру кадра
+            gl.bindTexture(gl.TEXTURE_2D, this.texture);
+
+            // Если размер источника изменился (например, переключение на AZBK 1024×768), перевыделяем текстуру
+            if (this.texWidth !== srcW || this.texHeight !== srcH) {
+                gl.texImage2D(
+                    gl.TEXTURE_2D, 0, gl.RGBA,
+                    srcW, srcH, 0,
+                    gl.RGBA, gl.UNSIGNED_BYTE, null
+                );
+                this.texWidth = srcW;
+                this.texHeight = srcH;
+            }
+
+            if (sourceFrame instanceof ImageData) {
+                gl.texSubImage2D(
+                    gl.TEXTURE_2D, 0, 0, 0,
+                    srcW, srcH,
+                    gl.RGBA, gl.UNSIGNED_BYTE, sourceFrame.data
+                );
+            } else {
+                // Если передан offscreen canvas или image
+                gl.texSubImage2D(
+                    gl.TEXTURE_2D, 0, 0, 0,
+                    gl.RGBA, gl.UNSIGNED_BYTE, sourceFrame
+                );
+            }
+        }
+
+        /**
+         * Активные CRT-эффекты: список id в порядке применения цепочки
+         * @private
+         */
+        _activeCRTEffects() {
+            const mgr = global.displayModeManager;
+            const shaders = global.CRTShaders;
+            if (!mgr || !shaders) return [];
+            const enabled = Array.isArray(mgr.crtEffects) ? mgr.crtEffects : [];
+            const order = Array.isArray(shaders.ORDER) ? shaders.ORDER : Object.keys(shaders.EFFECTS);
+            return order.filter((id) => enabled.indexOf(id) !== -1 && shaders.EFFECTS[id]);
+        }
+
+        /**
+         * Компиляция и кэш CRT-программы (адаптерный VS + фрагментный шейдер эффекта)
+         * @private
+         */
+        _ensureCRTProgram(id) {
+            const gl = this.gl;
+            const shaders = global.CRTShaders;
+            const program = createProgram(gl, shaders.VS_SOURCE, shaders.EFFECTS[id].fsSource);
+
+            // Кэш locations: базовые uniform + параметры эффекта
+            const locs = {};
+            const names = ['uTexture', 'uSourceSize', 'uResolution', 'uTime', 'uFrame', 'uFlipV'];
+            for (const p of (shaders.PARAMS[id] || [])) {
+                names.push(p.name);
+            }
+            for (const name of names) {
+                locs[name] = gl.getUniformLocation(program, name);
+            }
+
+            this.crtPrograms[id] = { program, locs };
+            return this.crtPrograms[id];
+        }
+
+        /**
+         * Подготовить (скомпилировать и закэшировать) программу эффекта
+         * @private
+         * @returns {object|null} {program, locs} или null при ошибке компиляции
+         */
+        _prepareCRTEntry(id) {
+            const cached = this.crtPrograms[id];
+            if (cached !== undefined) {
+                return cached; // null = ошибка уже залогирована ранее
+            }
+            let entry = null;
+            try {
+                entry = this._ensureCRTProgram(id);
+            } catch (e) {
+                console.warn('[DisplayRenderer] CRT-эффект "' + id + '": ошибка компиляции, пропуск:', e);
+            }
+            this.crtPrograms[id] = entry;
+            return entry;
+        }
+
+        /**
+         * Гарантировать пул FBO размером источника для промежуточных результатов цепочки
+         * @private
+         */
+        _ensureCRTFbos(count, srcW, srcH) {
+            const gl = this.gl;
+            if (this.crtFboSize && this.crtFboSize.w === srcW && this.crtFboSize.h === srcH &&
+                this.crtFbos.length >= count) {
+                return;
+            }
+
+            for (const f of this.crtFbos) {
+                gl.deleteFramebuffer(f.fb);
+                gl.deleteTexture(f.tex);
+            }
+            this.crtFbos = [];
+            this.crtFboSize = { w: srcW, h: srcH };
+
+            for (let i = 0; i < count; i++) {
+                const tex = gl.createTexture();
+                gl.bindTexture(gl.TEXTURE_2D, tex);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, srcW, srcH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+                const fb = gl.createFramebuffer();
+                gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+                this.crtFbos.push({ fb, tex, w: srcW, h: srcH });
+            }
+        }
+
+        /**
+         * Рендер кадра цепочкой активных CRT-эффектов:
+         * вход каждого эффекта — выход предыдущего (или текстура кадра БК),
+         * выход последнего — экран, остальных — FBO размером источника.
+         * uResolution промежуточных проходов = размер FBO (как в CrtShaderTube),
+         * последнего = размер экрана.
+         * @private
+         * @returns {boolean} true если кадр отрендерен CRT-цепочкой
+         */
+        _renderCRTChain(list, srcW, srcH) {
+            const gl = this.gl;
+
+            // Компилируем программы цепочки; при ошибке одного эффекта
+            // пропускаем его — остальные продолжают работать
+            const entries = [];
+            for (const id of list) {
+                const entry = this._prepareCRTEntry(id);
+                if (entry) entries.push({ id, entry });
+            }
+            if (entries.length === 0) return false;
+
+            this._ensureCRTFbos(entries.length - 1, srcW, srcH);
+
+            // Эффекты выполняют собственную передискретизацию: nearest-фильтрация
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+            let inputTex = this.texture; // источник — текстура кадра БК
+            const mgr = global.displayModeManager;
+
+            for (let i = 0; i < entries.length; i++) {
+                const id = entries[i].id;
+                const entry = entries[i].entry;
+                const isLast = i === entries.length - 1;
+                const target = isLast ? null : this.crtFbos[i];
+
+                gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fb : null);
+                const vw = target ? target.w : this.targetWidth;
+                const vh = target ? target.h : this.targetHeight;
+                gl.viewport(0, 0, vw, vh);
+
+                const locs = entry.locs;
+                gl.useProgram(entry.program);
+
+                gl.activeTexture(gl.TEXTURE0);
+                gl.bindTexture(gl.TEXTURE_2D, inputTex);
+                gl.uniform1i(locs.uTexture, 0);
+                gl.uniform2f(locs.uSourceSize, srcW, srcH);
+                gl.uniform2f(locs.uResolution, vw, vh);
+                gl.uniform1f(locs.uTime, performance.now() / 1000);
+                gl.uniform1f(locs.uFrame, this.frameCount);
+                // Прочитанные из FBO проходы инвертируют V (запись в FBO
+                // меняет порядок строк относительно текстуры-источника)
+                gl.uniform1f(locs.uFlipV, i === 0 ? 0.0 : 1.0);
+
+                const params = (mgr && mgr.crtParams && mgr.crtParams[id]) || {};
+                for (const p of (global.CRTShaders.PARAMS[id] || [])) {
+                    const value = (params[p.name] !== undefined) ? params[p.name] : p.def;
+                    if (p.type === 'bool') {
+                        gl.uniform1i(locs[p.name], value ? 1 : 0);
+                    } else {
+                        gl.uniform1f(locs[p.name], value);
+                    }
+                }
+
+                // Полноэкранный квад (та же геометрия, что у базового рендерера)
+                gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
+                const aPosition = gl.getAttribLocation(entry.program, 'aPosition');
+                const aTexCoord = gl.getAttribLocation(entry.program, 'aTexCoord');
+                gl.enableVertexAttribArray(aPosition);
+                gl.vertexAttribPointer(aPosition, 2, gl.FLOAT, false, 16, 0);
+                gl.enableVertexAttribArray(aTexCoord);
+                gl.vertexAttribPointer(aTexCoord, 2, gl.FLOAT, false, 16, 8);
+
+                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+                if (!isLast) inputTex = this.crtFbos[i].tex;
+            }
+            return true;
         }
 
         /**

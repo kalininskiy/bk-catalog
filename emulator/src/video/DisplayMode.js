@@ -64,6 +64,8 @@
             this.candidates = [...PIXEL_PERFECT_CANDIDATES];
             this.policy = this._loadSavedPolicy();
             this.gpuSharpBilinearEnabled = this._loadSavedGpuSetting();
+            this.crtEffects = this._loadSavedCRTEffects();
+            this.crtParams = this._loadSavedCRTParams();
             this.webglSupported = true; // Будет уточнено рендерером
             this.debugOverlayEnabled = false;
         }
@@ -107,6 +109,103 @@
                     localStorage.setItem('bk_display_scale_mode', policy);
                 } catch (e) {}
             }
+        }
+
+        /**
+         * Загрузить список включённых CRT-эффектов (массив id; пусто = выключено).
+         * @private
+         */
+        _loadSavedCRTEffects() {
+            try {
+                const saved = localStorage.getItem('bk_display_crt_effects');
+                if (saved) {
+                    const parsed = JSON.parse(saved);
+                    if (Array.isArray(parsed)) {
+                        return parsed.filter((id) => this._isKnownCRTEffect(id));
+                    }
+                }
+            } catch (e) {}
+            // Миграция: старый одиночный эффект
+            try {
+                const old = localStorage.getItem('bk_display_crt_effect');
+                if (old && old !== 'off' && this._isKnownCRTEffect(old)) {
+                    return [old];
+                }
+            } catch (e) {}
+            return [];
+        }
+
+        /**
+         * Загрузить сохранённые параметры CRT-эффектов
+         * @private
+         */
+        _loadSavedCRTParams() {
+            try {
+                const saved = localStorage.getItem('bk_display_crt_params');
+                if (saved) {
+                    const parsed = JSON.parse(saved);
+                    if (parsed && typeof parsed === 'object') {
+                        return parsed;
+                    }
+                }
+            } catch (e) {}
+            return {};
+        }
+
+        /**
+         * Проверка известности CRT-эффекта (каталог CRTShaders)
+         * @private
+         */
+        _isKnownCRTEffect(id) {
+            const shaders = (typeof window !== 'undefined') ? window.CRTShaders : null;
+            return Boolean(shaders && shaders.EFFECTS && shaders.EFFECTS[id]);
+        }
+
+        /**
+         * Установить список включённых CRT-эффектов (валидация по каталогу CRTShaders)
+         * @param {string[]} ids
+         */
+        setCRTEffects(ids) {
+            const next = Array.isArray(ids) ? ids.filter((id) => this._isKnownCRTEffect(id)) : [];
+            this.crtEffects = next;
+            try {
+                localStorage.setItem('bk_display_crt_effects', JSON.stringify(next));
+            } catch (e) {}
+        }
+
+        /**
+         * Установить параметр CRT-эффекта (с клампом по диапазону PARAMS)
+         * @param {string} effectId
+         * @param {string} name
+         * @param {number} value
+         */
+        setCRTParam(effectId, name, value) {
+            let num = Number(value);
+            if (!Number.isFinite(num)) return;
+
+            const shaders = (typeof window !== 'undefined') ? window.CRTShaders : null;
+            const meta = shaders && shaders.PARAMS ? shaders.PARAMS[effectId] : null;
+            const entry = meta ? meta.find((p) => p.name === name) : null;
+            if (entry) {
+                if (entry.type === 'bool') {
+                    num = num ? 1 : 0;
+                } else if (entry.type === 'enum') {
+                    // значение проверяется по списку опций (min/max нет)
+                    const known = (entry.options || []).some((o) => o.v === num);
+                    if (!known) return;
+                } else {
+                    num = Math.min(entry.max, Math.max(entry.min, num));
+                }
+            }
+
+            if (!this.crtParams[effectId]) {
+                this.crtParams[effectId] = {};
+            }
+            this.crtParams[effectId][name] = num;
+
+            try {
+                localStorage.setItem('bk_display_crt_params', JSON.stringify(this.crtParams));
+            } catch (e) {}
         }
 
         /**
