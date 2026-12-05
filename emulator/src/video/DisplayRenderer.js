@@ -129,6 +129,13 @@
             this.crtPrograms = {};
             this.crtFbos = [];
             this.crtFboSize = null;
+            // Ping-pong FBO для эффектов с послесвечением (feedback: true)
+            this.crtFeedbackFbos = [];
+            this.crtFeedbackSize = null;
+            this.crtFeedbackIdx = 0;
+            // Служебная программа копирования (результат feedback-эффекта в цепочку):
+            // undefined = ещё не создавалась, null = ошибка компиляции
+            this.crtCopyProgram = undefined;
             this.isWebGL2 = false;
             this.frameCount = 0;
 
@@ -427,6 +434,9 @@
             // Кэш locations: базовые uniform + параметры эффекта
             const locs = {};
             const names = ['uTexture', 'uSourceSize', 'uResolution', 'uTime', 'uFrame', 'uFlipV'];
+            if (shaders.EFFECTS[id].feedback === true) {
+                names.push('uFeedback');
+            }
             for (const p of (shaders.PARAMS[id] || [])) {
                 names.push(p.name);
             }
@@ -517,6 +527,17 @@
 
             this._ensureCRTFbos(entries.length - 1, srcW, srcH);
 
+            // Эффекты с послесвечением (feedback: true) требуют ping-pong FBO;
+            // если таких нет — освобождаем буферы (эффект мог выключить пользователь)
+            const hasFeedback = entries.some(function (e) {
+                return global.CRTShaders.EFFECTS[e.id].feedback === true;
+            });
+            if (hasFeedback) {
+                this._ensureCRTFeedbackFbos(srcW, srcH);
+            } else if (this.crtFeedbackFbos.length > 0) {
+                this._disposeCRTFeedbackFbos();
+            }
+
             // Эффекты выполняют собственную передискретизацию: nearest-фильтрация
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
             gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -529,10 +550,14 @@
                 const entry = entries[i].entry;
                 const isLast = i === entries.length - 1;
                 const target = isLast ? null : this.crtFbos[i];
+                const isFeedback = global.CRTShaders.EFFECTS[id].feedback === true;
+                // Feedback-эффект рисуется в ping-FBO; результат копируется в целевой
+                // target цепочки (экран или FBO) отдельным проходом
+                const drawTarget = isFeedback ? this.crtFeedbackFbos[this.crtFeedbackIdx] : target;
 
-                gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fb : null);
-                const vw = target ? target.w : this.targetWidth;
-                const vh = target ? target.h : this.targetHeight;
+                gl.bindFramebuffer(gl.FRAMEBUFFER, drawTarget ? drawTarget.fb : null);
+                const vw = drawTarget ? drawTarget.w : this.targetWidth;
+                const vh = drawTarget ? drawTarget.h : this.targetHeight;
                 gl.viewport(0, 0, vw, vh);
 
                 const locs = entry.locs;
@@ -548,6 +573,13 @@
                 // Прочитанные из FBO проходы инвертируют V (запись в FBO
                 // меняет порядок строк относительно текстуры-источника)
                 gl.uniform1f(locs.uFlipV, i === 0 ? 0.0 : 1.0);
+
+                if (isFeedback) {
+                    // Предыдущий кадр послесвечения — из pong-FBO (юнит 1)
+                    gl.activeTexture(gl.TEXTURE1);
+                    gl.bindTexture(gl.TEXTURE_2D, this.crtFeedbackFbos[1 - this.crtFeedbackIdx].tex);
+                    gl.uniform1i(locs.uFeedback, 1);
+                }
 
                 const params = (mgr && mgr.crtParams && mgr.crtParams[id]) || {};
                 for (const p of (global.CRTShaders.PARAMS[id] || [])) {
@@ -570,9 +602,130 @@
 
                 gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
+                if (isFeedback) {
+                    // Копируем результат в целевой target цепочки и меняем ping/pong
+                    this._blitCRTTexture(
+                        drawTarget.tex,
+                        target ? target.fb : null,
+                        target ? target.w : this.targetWidth,
+                        target ? target.h : this.targetHeight
+                    );
+                    this.crtFeedbackIdx = 1 - this.crtFeedbackIdx;
+                }
+
                 if (!isLast) inputTex = this.crtFbos[i].tex;
             }
             return true;
+        }
+
+        /**
+         * Ping-pong FBO для эффектов с послесвечением (размер источника,
+         * NEAREST; при создании очищаются в чёрный — первый кадр не
+         * сэмплирует мусор)
+         * @private
+         */
+        _ensureCRTFeedbackFbos(srcW, srcH) {
+            const gl = this.gl;
+            if (this.crtFeedbackSize && this.crtFeedbackSize.w === srcW &&
+                this.crtFeedbackSize.h === srcH && this.crtFeedbackFbos.length === 2) {
+                return;
+            }
+            this._disposeCRTFeedbackFbos();
+            this.crtFeedbackSize = { w: srcW, h: srcH };
+
+            for (let i = 0; i < 2; i++) {
+                const tex = gl.createTexture();
+                gl.bindTexture(gl.TEXTURE_2D, tex);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, srcW, srcH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+                const fb = gl.createFramebuffer();
+                gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+                gl.clearColor(0, 0, 0, 1);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+
+                this.crtFeedbackFbos.push({ fb: fb, tex: tex, w: srcW, h: srcH });
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        }
+
+        /**
+         * Освободить ping-pong FBO послесвечения
+         * @private
+         */
+        _disposeCRTFeedbackFbos() {
+            const gl = this.gl;
+            for (const f of this.crtFeedbackFbos) {
+                gl.deleteFramebuffer(f.fb);
+                gl.deleteTexture(f.tex);
+            }
+            this.crtFeedbackFbos = [];
+            this.crtFeedbackSize = null;
+            this.crtFeedbackIdx = 0;
+        }
+
+        /**
+         * Служебная программа: простое копирование текстуры (VS + минимальный FS)
+         * @private
+         * @returns {object|null} {program, locs} или null при ошибке
+         */
+        _ensureCopyProgram() {
+            if (this.crtCopyProgram !== undefined) return this.crtCopyProgram;
+            const gl = this.gl;
+            const fsSource = `#version 300 es
+precision highp float;
+uniform sampler2D uTexture;
+in vec2 vUv;
+out vec4 fragColor;
+void main() { fragColor = texture(uTexture, vUv); }`;
+            try {
+                const program = createProgram(gl, global.CRTShaders.VS_SOURCE, fsSource);
+                this.crtCopyProgram = {
+                    program: program,
+                    locs: {
+                        uTexture: gl.getUniformLocation(program, 'uTexture'),
+                        uFlipV: gl.getUniformLocation(program, 'uFlipV'),
+                    },
+                };
+            } catch (e) {
+                console.warn('[DisplayRenderer] CRT copy program: ошибка компиляции:', e);
+                this.crtCopyProgram = null;
+            }
+            return this.crtCopyProgram;
+        }
+
+        /**
+         * Копировать текстуру FBO в целевой framebuffer (экран или FBO цепочки).
+         * Чтение из FBO — с флипом строк (uFlipV = 1, правило цепочки)
+         * @private
+         */
+        _blitCRTTexture(tex, fb, w, h) {
+            const gl = this.gl;
+            const entry = this._ensureCopyProgram();
+            if (!entry) return;
+
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+            gl.viewport(0, 0, w, h);
+            gl.useProgram(entry.program);
+
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.uniform1i(entry.locs.uTexture, 0);
+            gl.uniform1f(entry.locs.uFlipV, 1.0);
+
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
+            const aPosition = gl.getAttribLocation(entry.program, 'aPosition');
+            const aTexCoord = gl.getAttribLocation(entry.program, 'aTexCoord');
+            gl.enableVertexAttribArray(aPosition);
+            gl.vertexAttribPointer(aPosition, 2, gl.FLOAT, false, 16, 0);
+            gl.enableVertexAttribArray(aTexCoord);
+            gl.vertexAttribPointer(aTexCoord, 2, gl.FLOAT, false, 16, 8);
+
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
 
         /**

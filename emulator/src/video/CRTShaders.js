@@ -1277,7 +1277,73 @@ void main() {
   // свечение полосы луча, чтобы профиль был различим и на чёрном фоне
   vec3 beamGlow = vec3(max(uBeamIntensity - 1.0, 0.0)) * gauss * 0.35;
   fragColor = vec4(base.rgb * factor + beamGlow, base.a);
-}`,
+}`, 
+        },
+        'monochrome': {
+            nameRu: 'Монохромный дисплей',
+            nameEn: 'Monochrome display',
+            // Требует feedback-буфер (остаточное послесвечение люминофора):
+            // рендерер рисует эффект в ping-FBO и читает предыдущий кадр из pong-FBO.
+            feedback: true,
+            fsSource: `#version 300 es
+/**
+ * Fragment Shader — Монохромный дисплей.
+ *
+ * Люминофорный монохром: яркость кадра окрашивается в цвет свечения
+ * фосфора. Референсные цвета — пресеты cool-retro-term (Swordfish90,
+ * app/qml/ApplicationSettings.qml): Monochrome Green #0ccc68,
+ * Default Amber #ff8100, Commodore PET #ffffff, Deep Blue #7fb4ff.
+ *
+ * Остаточное послесвечение (ghosting): предыдущий кадр читается из
+ * feedback-буфера и затухает с каждом кадром — яркий след за движущимся
+ * содержимым, как у реального люминофора.
+ */
+
+precision highp float;
+
+uniform sampler2D uTexture;
+uniform sampler2D uFeedback;
+uniform float uFlipV;
+uniform float uPhosphorColor; // 0 зелёный, 1 янтарный, 2 белый, 3 синий
+uniform float uGhost;         // сила послесвечения 0..0.95 (0 = выкл)
+uniform float uBrightness;    // яркость люминофора (реальные мониторы были очень яркими)
+
+in vec2 vUv;
+out vec4 fragColor;
+
+const vec3 P_GREEN = vec3(0.0510, 0.8000, 0.4078); // #0ccc68
+const vec3 P_AMBER = vec3(1.0000, 0.5059, 0.0000); // #ff8100
+const vec3 P_WHITE = vec3(1.0000, 1.0000, 1.0000); // #ffffff
+const vec3 P_BLUE  = vec3(0.4980, 0.7059, 1.0000); // #7fb4ff
+
+vec3 phosphor() {
+    if (uPhosphorColor < 0.5) return P_GREEN;
+    if (uPhosphorColor < 1.5) return P_AMBER;
+    if (uPhosphorColor < 2.5) return P_WHITE;
+    return P_BLUE;
+}
+
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+void main() {
+    // Feedback-текстура записана в FBO: координата сэмплирования инвертируется,
+    // когда вход читаётся без флипа (правило цепочки рендерера)
+    vec2 fbUv = vec2(vUv.x, uFlipV > 0.5 ? vUv.y : 1.0 - vUv.y);
+
+    vec3 src = texture(uTexture, vUv).rgb;
+    vec3 prev = texture(uFeedback, fbUv).rgb;
+
+    vec3 tint = phosphor();
+    // Gain по яркости: реальные монохромные мониторы светили сильно;
+    // пересвет обрезается клиппингом вывода
+    vec3 cur = vec3(luma(src) * uBrightness) * tint;
+
+    // Остаточное послесвечение: люминофор помнит предыдущий кадр.
+    // max() не даёт статичной картинке пересветить — след виден только
+    // за движущимся/меняющимся содержимым и затухает с каждым кадром.
+    vec3 ghost = prev * uGhost;
+    fragColor = vec4(max(cur, ghost), 1.0);
+}`, 
         },
     };
 
@@ -1345,6 +1411,16 @@ void main() {
             { name: 'uBeamRadius', labelRu: 'Радиус луча', labelEn: 'Beam radius', min: 0.1, max: 4, step: 0.1, def: 1 },
             { name: 'uBeamIntensity', labelRu: 'Интенсивность', labelEn: 'Intensity', min: 0, max: 2, step: 0.05, def: 1.2 },
         ],
+        'monochrome': [
+            { name: 'uPhosphorColor', labelRu: 'Цвет свечения', labelEn: 'Phosphor color', def: 0, type: 'enum', options: [
+                { v: 0, ru: 'Зелёный', en: 'Green' },
+                { v: 1, ru: 'Янтарный (оранжевый)', en: 'Amber (orange)' },
+                { v: 2, ru: 'Белый', en: 'White' },
+                { v: 3, ru: 'Синий', en: 'Blue' },
+            ] },
+            { name: 'uGhost', labelRu: 'Послесвечение люминофора', labelEn: 'Phosphor afterglow', min: 0, max: 0.95, step: 0.05, def: 0.75 },
+            { name: 'uBrightness', labelRu: 'Яркость', labelEn: 'Brightness', min: 0.5, max: 3, step: 0.05, def: 2.2 },
+        ],
     };
 
     // Порядок применения эффектов при комбинировании (сигнальные -> маски -> сканлайны)
@@ -1358,6 +1434,7 @@ void main() {
         'beam-profile',
         'phosphor-mask',
         'scanlines-linear',
+        'monochrome',
     ];
 
     global.CRTShaders = { EFFECTS, PARAMS, VS_SOURCE, ORDER };
