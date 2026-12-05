@@ -1433,8 +1433,8 @@ void main() {
         'crt-lottes',
         'beam-profile',
         'phosphor-mask',
-        'scanlines-linear',
         'monochrome',
+        'scanlines-linear',
     ];
 
     global.CRTShaders = { EFFECTS, PARAMS, VS_SOURCE, ORDER };
