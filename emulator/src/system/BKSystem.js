@@ -2271,6 +2271,110 @@ BaseBK001x = function()
   };
 
   /**
+   * Декодирование заголовка ленточного блока из WAV-записи (8-битные сэмплы, ~21.4/25 кГц).
+   * Нужен для фоллбэка для файлов без встроенного заголовка [адрес][размер] (например SPACEW.CAT):
+   * адрес и размер загрузки лежат в заголовке ленточной записи.
+   * Формат дорожки: лидирующие узкие импульсы, затем биты парами импульсов
+   * (второй импульс пары широкий = 1), байты LSB-first. Структура блока:
+   * [адрес 2 LE][размер 2 LE][имя 16 байт NUL-дополнение][данные][контрольная сумма 2 LE].
+   * @param {Uint8Array|Array} wavData - данные WAV-файла
+   * @param {string} blockName - имя блока (до 16 символов, дополнение выполняется внутри)
+   * @returns {{addr: number, size: number}|null} заголовок или null, если не найден
+   */
+  this.findTapeWavHeader = function(wavData, blockName) {
+    // Поиск начала данных WAV (chunk "data")
+    var dataStart = -1;
+    for (var i = 0; i + 8 <= wavData.length; i++) {
+      if (wavData[i] === 0x64 && wavData[i + 1] === 0x61 &&
+          wavData[i + 2] === 0x74 && wavData[i + 3] === 0x61) {
+        dataStart = i + 8;
+        break;
+      }
+    }
+    if (dataStart < 0) {
+      return null;
+    }
+
+    // Пульсы: последовательности сэмплов выше уровня 127
+    var pulses = [];
+    var k = dataStart;
+    while (k < wavData.length) {
+      if (wavData[k] > 127) {
+        var width = 0;
+        while (k < wavData.length && wavData[k] > 127) {
+          k++;
+          width++;
+        }
+        pulses.push(width);
+      } else {
+        k++;
+      }
+    }
+
+    // Пропуск лидирующих (узких) импульсов до первого широкого (начало данных)
+    var startIdx = 0;
+    while (startIdx < pulses.length && pulses[startIdx] < 4) {
+      startIdx++;
+    }
+    if (startIdx >= pulses.length) {
+      return null;
+    }
+
+    // Биты: каждый бит — пара импульсов, широкий второй импульс пары = 1
+    var bits = [];
+    for (var pi = startIdx; pi + 1 < pulses.length; pi += 2) {
+      bits.push(pulses[pi + 1] >= 4 ? 1 : 0);
+    }
+
+    // Шаблон имени блока: 16 байт с дополнением NUL, каждый байт LSB-first
+    var pat = [];
+    for (var bi = 0; bi < 16; bi++) {
+      var ch = bi < blockName.length ? blockName.charCodeAt(bi) : 0;
+      for (var bit = 0; bit < 8; bit++) {
+        pat.push((ch >> bit) & 1);
+      }
+    }
+
+    // Имя блока ищется в начале дорожки: заголовок идёт сразу после sync-импульсов.
+    // Ограничение поиска не даёт совсть с содержимым данных в середине файла.
+    var nameBit = -1;
+    var searchLimit = Math.min(bits.length - pat.length, 4096);
+    for (var b = 0; b <= searchLimit; b++) {
+      var matched = true;
+      for (var j = 0; j < pat.length; j++) {
+        if (bits[b + j] !== pat[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        nameBit = b;
+        break;
+      }
+    }
+    if (nameBit < 32) {
+      return null;
+    }
+
+    // Байт, начинающийся с указанной позиции (LSB-first)
+    var byteAt = function(bitIdx) {
+      var v = 0;
+      for (var j = 0; j < 8; j++) {
+        v |= bits[bitIdx + j] << j;
+      }
+      return v;
+    };
+
+    // Непосредственно перед именем лежат [адрес lo][адрес hi][размер lo][размер hi] (LE)
+    var size = byteAt(nameBit - 16) | (byteAt(nameBit - 8) << 8);
+    var addr = byteAt(nameBit - 32) | (byteAt(nameBit - 24) << 8);
+    if (addr === 0 || size === 0) {
+      return null;
+    }
+    return { addr: addr, size: size };
+  };
+
+  /**
    * Обработка чтения с магнитофона (EMT 36) для многофайловых игр и оверлеев (*.ovl)
    * @param {boolean} isDirectEmt - Вызвано напрямую из инструкции EMT (до прерывания)
    * @returns {boolean} true, если операция успешно эмулирована
@@ -2446,7 +2550,11 @@ BaseBK001x = function()
       }
     }
 
-    if (!chosenFile || !chosenFile.data || chosenFile.data.length < 4) {
+    /**
+     * Сообщить ROM'у об ошибке чтения с магнитофона и выполнить возврат RTI
+     * @returns {boolean} true - операция обработана
+     */
+    function tapeLoadFailed() {
       if (is11M) {
         self.writeByte(42, 4); // Ошибка БК-0011М
         if (cpu.setPSW && cpu.getPSW) {
@@ -2477,18 +2585,47 @@ BaseBK001x = function()
       return true;
     }
 
+    if (!chosenFile || !chosenFile.data || chosenFile.data.length < 4) {
+      return tapeLoadFailed();
+    }
+
     self.FakeTape.tapeIndex = chosenIndex + 1;
 
     var d = chosenFile.data;
     var fileStartAddr = (d[0] | (d[1] << 8)) & 0xFFFF;
     var fileSize = (d[2] | (d[3] << 8)) & 0xFFFF;
+    var dataOffset = 4;
+
+    // Файл без валидного заголовка [адрес][размер] (например SPACEW.CAT у игры Space Wars на Basic-2026):
+    // адрес и размер берём из заголовка ленточного блока в WAV-дубликате того же архива
+    var headerValid = fileSize > 0 && (fileSize + 4) <= d.length;
+    if (!headerValid) {
+      // Ищем в архиве WAV-дубликат для заголовка: сначала "имя.расширение.WAV" (SPACEW.CAT.wav), затем "имя.WAV" (SPACEW.wav)
+      var wavNames = [chosenFile.name, chosenFile.name.replace(/\.[^.]+$/, '')]
+        .map(function(n) { return n.toUpperCase() + ".WAV"; });
+      var wavData = null;
+      for (var wk = 0; wk < list.length && !wavData; wk++) {
+        if (list[wk].name && wavNames.indexOf(list[wk].name.toUpperCase()) >= 0) {
+          wavData = list[wk].data;
+        }
+      }
+      var wavHeader = wavData ?
+        self.findTapeWavHeader(wavData, chosenFile.name.toUpperCase().substring(0, 16)) : null;
+      if (!wavHeader) {
+        return tapeLoadFailed();
+      }
+      fileStartAddr = wavHeader.addr;
+      fileSize = wavHeader.size;
+      dataOffset = 0;
+    }
     var targetAddr = (reqAddr === 0) ? fileStartAddr : reqAddr;
 
     console.log("[Virtual Tape] EMT 36 loaded: " + chosenFile.name +
-                " to address 0" + targetAddr.toString(8) + " (" + fileSize + " bytes)");
+                " to address 0" + targetAddr.toString(8) + " (" + fileSize + " bytes)" +
+                (dataOffset === 0 ? " [header from WAV]" : ""));
 
-    for (var i = 0; i < fileSize && (4 + i) < d.length; i++) {
-      self.writeByte((targetAddr + i) & 0xFFFF, d[4 + i]);
+    for (var i = 0; i < fileSize && (dataOffset + i) < d.length; i++) {
+      self.writeByte((targetAddr + i) & 0xFFFF, d[dataOffset + i]);
     }
 
     if (is11M) {
