@@ -51,6 +51,16 @@ SoundRenderer = function()
    */
   this.azbkSoundEnabled = false;
 
+  /**
+   * Ссылка на эмулятор «Менстрели» (2x КР580ВИ53, порт 0o177714)
+   */
+  this.menstr = null;
+
+  /**
+   * Разрешение микширования «Менстрели» (активируется селектором звука "Menestrel")
+   */
+  this.menstrEnabled = false;
+
   // ============================================================================
   // TIMING AND SYNCHRONIZATION
   // ============================================================================
@@ -762,6 +772,13 @@ SoundRenderer = function()
       var left = (Array.isArray(g) ? g[0] : g) + azS[0];
       var right = (Array.isArray(g) ? (g[1] !== undefined ? g[1] : g[0]) : g) + azS[1];
       g = [left, right];
+    }
+    // Подмешиваем «Менстрель» (2x КР580ВИ53), если включен селектором звука
+    if (self.menstrEnabled && self.menstr) {
+      var ms = self.menstr.nextSample();
+      var mLeft = (Array.isArray(g) ? g[0] : g) + ms[0];
+      var mRight = (Array.isArray(g) ? (g[1] !== undefined ? g[1] : g[0]) : g) + ms[1];
+      g = [mLeft, mRight];
     }
 
     B.push(g);

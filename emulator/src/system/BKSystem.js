@@ -113,6 +113,8 @@ BaseBK001x = function()
   
   var srend = new SoundRenderer(); // Sound renderer
   var synth = new TurboSound();    // TurboSound / AY-8910 sound chip emulator
+  var menstr = new Menestrel();    // «Менестрель»: 2x КР580ВИ53 на порту 0o177714
+  var menstrEnabled = false;       // девайс включается выбором звуковой карты UI
   
   // Sound detection flags
   var SOUND_NONE = 0;
@@ -1212,6 +1214,11 @@ BaseBK001x = function()
         if (srend.On) {
           srend.updateTimer();
           
+          // «Менестрель»: восстановить полное слово шины (старший байт из iowritereg)
+          if (menstrEnabled) {
+            menstr.writePort((iowritereg & 0xFF00) | (data & 0xFF));
+          }
+          
           var curCycle = (typeof cpu !== 'undefined' && cpu && typeof cpu.Cycles === 'number') ? cpu.Cycles : 0;
           var isAYActive = ayRegLatched || (curCycle > 0 && lastAYLatchCycle > 0 && (curCycle - lastAYLatchCycle) < 200000 && curCycle >= lastAYLatchCycle);
 
@@ -1248,6 +1255,10 @@ BaseBK001x = function()
         iowritereg = (iowritereg & 0xFF00) | (data & 0xFF);
       } else {
         // High byte write
+        // «Менестрель»: восстановить полное слово шины (младший байт из iowritereg)
+        if (menstrEnabled && srend.On) {
+          menstr.writePort((data & 0xFF00) | (iowritereg & 0xFF));
+        }
         iowritereg = (iowritereg & 0xFF) | (data & 0xFF00);
       }
       return true;
@@ -1482,6 +1493,11 @@ BaseBK001x = function()
           self.azbkController.sound.legacyWrite714(wordData);
         }
         
+        // «Менестрель»: декодирование выводов приставки из слова шины (latch nWR внутри)
+        if (menstrEnabled) {
+          menstr.writePort(wordData);
+        }
+
         // Handle AY-8910 / TurboSound sound chip (set register index / chip switch)
         // Синхронизируем состояние AY всегда для стабильного автодетекта и плавного переключения звуковых карт
         if (synth.writeWord) {
@@ -1667,6 +1683,7 @@ BaseBK001x = function()
     if (synth.reset) {
       synth.reset();
     }
+    menstr.reset();
 
     // Сброс счетчика кадрового прерывания 50 Гц (81920 тактов для БК-11М, 59904 для БК-10)
     self.nextIrqCycle = self.getVsyncPeriod();
@@ -3138,6 +3155,16 @@ BaseBK001x = function()
   
   // Connect AY-8910 synthesizer to sound renderer
   srend.setSynth(synth);
+  srend.menstr = menstr;
+
+  /**
+   * Включить/выключить девайс «Менестрель» (выбор звуковой карты UI)
+   * @param {boolean} on - девайс активен
+   */
+  this.setMenstrEnabled = function(on) {
+    menstrEnabled = !!on;
+    srend.menstrEnabled = !!on;
+  };
 
   // =====================================================
   // Save/Load State Functions (for save state feature)
@@ -3166,6 +3193,7 @@ BaseBK001x = function()
         covoxSmart: covoxSmart,
         covoxByte: covoxByte,
         synth_guess: synth_guess,
+        menstrEnabled: menstrEnabled,
         mmap: mmap.slice(),
         mmap_readable: mmap_readable.slice(),
         mmap_writeable: mmap_writeable.slice(),
@@ -3182,7 +3210,8 @@ BaseBK001x = function()
         keyboard: keyboard.getState(),
         timer: timer.getState(),
         sound: srend.getState(),
-        synth: synth.getState()
+        synth: synth.getState(),
+        menstr: menstr.getState()
       }
     };
   };
@@ -3224,6 +3253,7 @@ BaseBK001x = function()
       covoxSmart = !!cfg.covoxSmart;
       covoxByte = !!cfg.covoxByte;
       synth_guess = (cfg.synth_guess !== undefined) ? cfg.synth_guess : SOUND_NONE;
+      menstrEnabled = !!cfg.menstrEnabled;
       
       // Восстановить таблицу отображения памяти (без memLoads0!)
       if (cfg.mmap && cfg.mmap.length === MEMORY_MAP_PAGES) {
@@ -3256,6 +3286,9 @@ BaseBK001x = function()
       }
       if (stateData.devices.synth) {
         synth.setState(stateData.devices.synth);
+      }
+      if (stateData.devices.menstr) {
+        menstr.setState(stateData.devices.menstr);
       }
       if (stateData.devices.sound) {
         srend.setState(stateData.devices.sound);
