@@ -2682,6 +2682,16 @@ BaseBK001x = function()
       self.writeByte(p + 1, 0);        // Успех (код 0) в блоке параметров
       self.writeByte(0o301, 0);        // Системная ячейка 0301 = 0 (Успех БК-0010)
       cpu.regs[5] = (targetAddr + fileSize) & 0xFFFF; // Указатель за конец файла
+      // Резидентный загрузчик BABY ULTIMATE читает адрес загрузки из выходного
+      // слота p+22 (первое слово после 22-байтного блока параметров) и по нему
+      // решает, что загрузка удалась; у .ovl-игр за блоком сразу идёт код, поэтому
+      // пишем в слот только если он свободен (ноль) — тогда для них поведение
+      // прежнее, а BABY ULTIMATE получает свой адрес.
+      var outSlot = { value: 0 };
+      self.readWord(p + 22, outSlot);
+      if ((outSlot.value >>> 0) === 0 || (outSlot.value >>> 0) === (targetAddr & 0xFFFF)) {
+        self.writeWord(p + 22, targetAddr);
+      }
     }
 
     if (isDirectEmt) {
