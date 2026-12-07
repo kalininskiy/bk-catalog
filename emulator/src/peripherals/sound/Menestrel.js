@@ -428,6 +428,20 @@ Menestrel = function()
       return total / 3;
     };
 
+    /**
+     * Режим «5»: в звук идут счётчики 0 и 1 (среднее двух), а выход счётчика 2
+     * (OUT2) снимается отдельно — он идёт на вход ПРТ
+     * @returns {{sound: number, out2: number}} уровень канала [0, STEP] и OUT2
+     */
+    t.computeOutputM5 = function() {
+      var total = 0;
+      for (var i = 0; i < 2; i++) {
+        total += t.counters[i].computeSample(t.gateState);
+      }
+      var out2 = t.counters[2].computeSample(t.gateState);
+      return { sound: total / 2, out2: out2 };
+    };
+
     /** Сохранить состояние чипа */
     t.getState = function() {
       var out = { g: t.gateState, c: [] };
@@ -458,6 +472,15 @@ Menestrel = function()
   var lastPinStates = 0xFFFF;
 
   var sampleRate = 48000;
+
+  // Режим «5»: OUT2 правого таймера идёт на вход ПРТ (прерывание по вектору
+  // 0o100), в звук идут только счётчики 0 и 1 правого чипа (всего 5 голосов).
+  // Режим «6» (по умолчанию): все 6 голосов, ПРТ не используется.
+  var mode5 = false;
+
+  // Ожидающее прерывание ПРТ (фронт OUT2 правого таймера) и предыдущий уровень
+  var prtPending = false;
+  var prevOut2 = 0;
 
   // Состояние ФНЧ (DC-блокер) выходов: убрает постоянную составляющую
   // меандра и щелчки при включении/выключении звука
@@ -501,13 +524,38 @@ Menestrel = function()
     }
   };
 
-  /** Сброс девайса (после cpu.reset()) */
+  /** Сброс девайса (после cpu.reset()); режим «5»/«6» сохраняется */
   self.reset = function()
   {
     createTimers();
     lastGatePinState = false;
     lastWritePinState = true;
     lastPinStates = 0xFFFF;
+    prtPending = false;
+    prevOut2 = 0;
+  };
+
+  /**
+   * Переключение режима переключателя «5»/«6» на корпусе БМС
+   * @param {boolean} on - true = режим «5» (таймер + 5 голосов)
+   */
+  self.setMode5 = function(on)
+  {
+    mode5 = !!on;
+    prtPending = false;
+    prevOut2 = 0;
+  };
+
+  /** Есть ли ожидающее прерывание ПРТ (взгляд без сброса) */
+  self.prtPendingFlag = function()
+  {
+    return prtPending;
+  };
+
+  /** Сбросить ожидающее прерывание ПРТ */
+  self.consumePrt = function()
+  {
+    prtPending = false;
   };
 
   /**
@@ -555,7 +603,19 @@ Menestrel = function()
   self.nextSample = function()
   {
     var l = leftTimer.computeOutput() / STEP * AMPLITUDE;
-    var r = rightTimer.computeOutput() / STEP * AMPLITUDE;
+    var r;
+
+    if (mode5) {
+      // Режим «5»: правый канал — два счётчика; OUT2 правого таймера — ПРТ
+      var m5 = rightTimer.computeOutputM5();
+      r = m5.sound / STEP * AMPLITUDE;
+      if (prevOut2 < STEP / 2 && m5.out2 >= STEP / 2) {
+        prtPending = true;  // фронт OUT2 -> импульс ПРТ
+      }
+      prevOut2 = m5.out2;
+    } else {
+      r = rightTimer.computeOutput() / STEP * AMPLITUDE;
+    }
 
     // Перекрёст: доля каждого канала попадает в противоположный
     var ct = CROSSTALK_PERCENT / 100;
@@ -577,6 +637,7 @@ Menestrel = function()
   {
     return {
       sr: sampleRate,
+      m5: mode5,
       l: leftTimer.getState(),
       r: rightTimer.getState(),
       d: [dcInL, dcOutL, dcInR, dcOutR]
@@ -598,6 +659,11 @@ Menestrel = function()
     } else {
       dcInL = dcOutL = dcInR = dcOutR = 0;
     }
+    if (s.m5 !== undefined) {
+      mode5 = !!s.m5;
+    }
+    prtPending = false;
+    prevOut2 = 0;
   };
 
   // Пересоздать таймеры с частотой по умолчанию

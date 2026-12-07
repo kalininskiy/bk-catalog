@@ -1636,6 +1636,8 @@ BaseBK001x = function()
    * @returns {boolean} True if interrupt is pending
    */
   this.gotInterrupt = function() {
+    // «Менестрель» режим «5»: фронт OUT2 правого таймера -> вход ПРТ
+    if (menstrEnabled && menstr.prtPendingFlag()) return true;
     for (var pli in plugins) {
       var plugin = plugins[pli];
       if (plugin.gotInterrupt()) return true;
@@ -1648,6 +1650,12 @@ BaseBK001x = function()
    * @returns {number} Interrupt vector number, or -1 if none
    */
   this.interruptVector = function() {
+    // Вектор ПРТ «Менестрели» — адрес 0o100: в соглашении CPU trap(64) даёт
+    // ячейку вектора 0o100 (64 & 0xFFFC = 64 = 0o100)
+    if (menstrEnabled && menstr.prtPendingFlag()) {
+      menstr.consumePrt();
+      return 64;
+    }
     for (var pli in plugins) {
       var plugin = plugins[pli];
       if (plugin.gotInterrupt()) {
@@ -3164,6 +3172,14 @@ BaseBK001x = function()
   this.setMenstrEnabled = function(on) {
     menstrEnabled = !!on;
     srend.menstrEnabled = !!on;
+  };
+
+  /**
+   * Переключатель «5»/«6» на корпусе БМС: режим «5» — 5 голосов + таймер ПРТ
+   * @param {boolean} on - true = режим «5»
+   */
+  this.setMenstrMode5 = function(on) {
+    menstr.setMode5(!!on);
   };
 
   // =====================================================

@@ -2740,7 +2740,7 @@ function updateSoundCardSelector(force) {
     _lastConfiguredSoundOn = soundOn;
     
     var isAZBK = (cardType === "azbk");
-    var isMenstr = (cardType === "menstr");
+    var isMenstr = (cardType === "menstr" || cardType === "menstr5");
     var isAY8910 = (cardType.substr(0, 4) === "8910" || cardType === "2x8910mx" || isAZBK);
     var isTurboSound = (cardType === "2x8910mx" || isAZBK);
     var hasPSG = cardType.indexOf("ps") > 0;
@@ -2749,9 +2749,13 @@ function updateSoundCardSelector(force) {
     
     base.sounds(isAY8910, hasMixer, hasPSG, isCovox, isTurboSound);
     
-    // «Менестрель» (2x КР580ВИ53): включается независимо от AY/Covox
+    // «Менестрель» (2x КР580ВИ53): включается независимо от AY/Covox;
+    // "menstr5" — режим «5» (таймер ПРТ), "menstr" — режим «6»
     if (base.setMenstrEnabled) {
         base.setMenstrEnabled(isMenstr);
+    }
+    if (base.setMenstrMode5) {
+        base.setMenstrMode5(cardType === "menstr5");
     }
     
     if (base.srend) {
